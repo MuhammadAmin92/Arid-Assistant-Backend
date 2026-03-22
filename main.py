@@ -1,8 +1,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import auth, chat
+from app.routers import auth, chat, admin, voice
 import os
 from dotenv import load_dotenv
+from app.routers import auth, chat, admin, voice, ocr 
+
 
 load_dotenv()
 
@@ -24,6 +26,10 @@ app.add_middleware(
 # Include routers
 app.include_router(auth.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
+app.include_router(voice.router, prefix="/api")  # Voice router for transcription
+app.include_router(ocr.router, prefix="/api")  # Add this line
+
 
 @app.get("/")
 async def root():

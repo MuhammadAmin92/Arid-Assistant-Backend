@@ -16,6 +16,7 @@ class UserResponse(BaseModel):
     id: int
     name: str
     email: str
+    role: Optional[str] = "user"  # Added role
 
 class Token(BaseModel):
     access_token: str

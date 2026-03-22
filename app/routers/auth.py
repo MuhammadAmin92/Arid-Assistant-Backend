@@ -27,10 +27,10 @@ async def signup(user: UserSignup):
         # Hash password (bcrypt with 10 rounds, matching Next.js)
         hashed_password = get_password_hash(user.password)
         
-        # Insert new user
+        # Insert new user with default role 'user'
         execute_query(
-            "INSERT INTO users (name, email, password) VALUES (%s, %s, %s)",
-            (user.name, user.email, hashed_password)
+            "INSERT INTO users (name, email, password, role) VALUES (%s, %s, %s, %s)",
+            (user.name, user.email, hashed_password, 'user')
         )
         
         return {"success": True, "message": "User registered successfully"}
@@ -45,11 +45,11 @@ async def signup(user: UserSignup):
 
 @router.post("/login", response_model=dict)
 async def login(user: UserLogin):
-    """Login user and return JWT token"""
+    """Login user and return JWT token with role"""
     try:
-        # Find user by email
+        # Find user by email (now includes role)
         db_user = execute_query(
-            "SELECT * FROM users WHERE email = %s",
+            "SELECT id, name, email, password, role FROM users WHERE email = %s",
             (user.email,),
             fetch_one=True
         )
@@ -70,7 +70,11 @@ async def login(user: UserLogin):
         # Create JWT token
         access_token_expires = timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 30)))
         access_token = create_access_token(
-            data={"sub": db_user["email"], "user_id": db_user["id"]},
+            data={
+                "sub": db_user["email"], 
+                "user_id": db_user["id"],
+                "role": db_user.get("role", "user")  # Include role in token
+            },
             expires_delta=access_token_expires
         )
         
@@ -81,7 +85,8 @@ async def login(user: UserLogin):
             "user": {
                 "id": db_user["id"],
                 "name": db_user["name"],
-                "email": db_user["email"]
+                "email": db_user["email"],
+                "role": db_user.get("role", "user")  # Return role to frontend
             }
         }
     
@@ -107,7 +112,7 @@ async def get_current_user(token: str):
     
     email = payload.get("sub")
     user = execute_query(
-        "SELECT id, name, email FROM users WHERE email = %s",
+        "SELECT id, name, email, role FROM users WHERE email = %s",
         (email,),
         fetch_one=True
     )

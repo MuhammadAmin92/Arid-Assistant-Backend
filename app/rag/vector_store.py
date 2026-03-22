@@ -2,127 +2,132 @@ import faiss
 import numpy as np
 import pickle
 import os
-from typing import List, Dict, Tuple
-from sentence_transformers import SentenceTransformer
+from openai import OpenAI
+from typing import List, Tuple
+from dotenv import load_dotenv
+
+# Load environment variables at the top
+load_dotenv()
 
 class VectorStore:
-    """FAISS-based vector store for document embeddings"""
-    
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2", store_path: str = "vector_store"):
-        """Initialize vector store with embedding model"""
-        self.model = SentenceTransformer(model_name)
+    def __init__(self, store_path: str = "vector_store"):
         self.store_path = store_path
-        self.dimension = 384  # Default for all-MiniLM-L6-v2
+        self.index = None
+        self.documents = []
+        self.metadata = []
+        self.dimension = 1536  # OpenAI embedding dimension
         
-        # Initialize FAISS index
-        self.index = faiss.IndexFlatL2(self.dimension)
-        self.documents = []  # Store original documents
-        self.metadata = []   # Store metadata
+        # Initialize OpenAI client
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY not found in environment variables!")
         
-        # Create store directory if it doesn't exist
-        os.makedirs(store_path, exist_ok=True)
+        self.client = OpenAI(api_key=api_key)
+        print(f"✅ OpenAI client initialized")
         
-        # Try to load existing index
-        self.load_index()
+        # Load existing index if available
+        self.load()
     
-    def create_embeddings(self, texts: List[str]) -> np.ndarray:
-        """Create embeddings for a list of texts"""
-        embeddings = self.model.encode(texts, show_progress_bar=True)
-        return np.array(embeddings).astype('float32')
+    def get_embedding(self, text: str) -> List[float]:
+        """Get embedding from OpenAI"""
+        try:
+            response = self.client.embeddings.create(
+                model="text-embedding-3-small",
+                input=text
+            )
+            return response.data[0].embedding
+        except Exception as e:
+            print(f"❌ Error getting embedding: {e}")
+            return [0.0] * self.dimension
     
-    def add_documents(self, texts: List[str], metadata: List[Dict] = None):
+    def add_documents(self, documents: List[str], metadata: List[dict] = None):
         """Add documents to the vector store"""
-        if not texts:
-            return
+        print(f"📚 Adding {len(documents)} documents...")
         
-        # Create embeddings
-        embeddings = self.create_embeddings(texts)
+        # Get embeddings for all documents
+        embeddings = []
+        for i, doc in enumerate(documents):
+            if i % 10 == 0:
+                print(f"⏳ Processing document {i+1}/{len(documents)}...")
+            emb = self.get_embedding(doc)
+            embeddings.append(emb)
         
-        # Add to FAISS index
-        self.index.add(embeddings)
+        embeddings_array = np.array(embeddings).astype('float32')
         
-        # Store documents and metadata
-        self.documents.extend(texts)
+        # Create or update FAISS index
+        if self.index is None:
+            self.index = faiss.IndexFlatL2(self.dimension)
+        
+        self.index.add(embeddings_array)
+        self.documents.extend(documents)
+        
         if metadata:
             self.metadata.extend(metadata)
         else:
-            self.metadata.extend([{}] * len(texts))
+            self.metadata.extend([{}] * len(documents))
         
-        print(f"✅ Added {len(texts)} documents. Total: {len(self.documents)}")
+        print(f"✅ Added {len(documents)} documents. Total: {len(self.documents)}")
     
-    def search(self, query: str, k: int = 5) -> List[Tuple[str, float, Dict]]:
+    def search(self, query: str, k: int = 5) -> List[Tuple[str, float, dict]]:
         """Search for similar documents"""
-        if len(self.documents) == 0:
+        if self.index is None or len(self.documents) == 0:
+            print("⚠️ No documents in vector store")
             return []
         
-        # Create query embedding
-        query_embedding = self.create_embeddings([query])
+        # Get query embedding
+        query_embedding = np.array([self.get_embedding(query)]).astype('float32')
         
-        # Search in FAISS
+        # Search
+        k = min(k, len(self.documents))
         distances, indices = self.index.search(query_embedding, k)
         
-        # Prepare results
         results = []
-        for i, (dist, idx) in enumerate(zip(distances[0], indices[0])):
+        for idx, distance in zip(indices[0], distances[0]):
             if idx < len(self.documents):
                 results.append((
                     self.documents[idx],
-                    float(dist),
-                    self.metadata[idx]
+                    float(distance),
+                    self.metadata[idx] if idx < len(self.metadata) else {}
                 ))
         
         return results
     
-    def save_index(self):
-        """Save FAISS index and metadata to disk"""
-        try:
-            # Save FAISS index
-            faiss.write_index(self.index, os.path.join(self.store_path, "index.faiss"))
-            
-            # Save documents and metadata
-            with open(os.path.join(self.store_path, "documents.pkl"), "wb") as f:
-                pickle.dump(self.documents, f)
-            
-            with open(os.path.join(self.store_path, "metadata.pkl"), "wb") as f:
-                pickle.dump(self.metadata, f)
-            
-            print(f"✅ Saved vector store with {len(self.documents)} documents")
-        except Exception as e:
-            print(f"❌ Error saving index: {e}")
+    def save(self):
+        """Save index and documents to disk"""
+        os.makedirs(self.store_path, exist_ok=True)
+        
+        if self.index is not None:
+            faiss.write_index(self.index, f"{self.store_path}/faiss.index")
+        
+        with open(f"{self.store_path}/documents.pkl", "wb") as f:
+            pickle.dump(self.documents, f)
+        
+        with open(f"{self.store_path}/metadata.pkl", "wb") as f:
+            pickle.dump(self.metadata, f)
+        
+        print(f"💾 Saved vector store to {self.store_path}")
     
-    def load_index(self):
-        """Load FAISS index and metadata from disk"""
+    def load(self):
+        """Load index and documents from disk"""
         try:
-            index_path = os.path.join(self.store_path, "index.faiss")
-            docs_path = os.path.join(self.store_path, "documents.pkl")
-            meta_path = os.path.join(self.store_path, "metadata.pkl")
+            if os.path.exists(f"{self.store_path}/faiss.index"):
+                self.index = faiss.read_index(f"{self.store_path}/faiss.index")
+                print(f"✅ Loaded FAISS index")
             
-            if os.path.exists(index_path):
-                self.index = faiss.read_index(index_path)
-                
-                with open(docs_path, "rb") as f:
+            if os.path.exists(f"{self.store_path}/documents.pkl"):
+                with open(f"{self.store_path}/documents.pkl", "rb") as f:
                     self.documents = pickle.load(f)
-                
-                with open(meta_path, "rb") as f:
+                print(f"✅ Loaded {len(self.documents)} documents")
+            
+            if os.path.exists(f"{self.store_path}/metadata.pkl"):
+                with open(f"{self.store_path}/metadata.pkl", "rb") as f:
                     self.metadata = pickle.load(f)
-                
-                print(f"✅ Loaded vector store with {len(self.documents)} documents")
-            else:
-                print("ℹ️ No existing vector store found. Starting fresh.")
         except Exception as e:
-            print(f"⚠️ Could not load index: {e}")
+            print(f"⚠️ Could not load existing index: {e}")
     
     def clear(self):
-        """Clear all documents and reset index"""
-        self.index = faiss.IndexFlatL2(self.dimension)
+        """Clear the vector store"""
+        self.index = None
         self.documents = []
         self.metadata = []
-        print("✅ Vector store cleared")
-    
-    def get_stats(self) -> Dict:
-        """Get statistics about the vector store"""
-        return {
-            "total_documents": len(self.documents),
-            "index_size": self.index.ntotal,
-            "dimension": self.dimension
-        }
+        print("🗑️ Cleared vector store")
