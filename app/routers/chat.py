@@ -16,6 +16,8 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 # Initialize OpenAI client
 openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
+GOOGLE_CALENDAR_API_KEY = os.getenv("GOOGLE_CALENDAR_API_KEY")
+
 # Initialize Vector Store for RAG
 vector_store = VectorStore(store_path="vector_store")
 
@@ -52,9 +54,16 @@ class MessageResponse(BaseModel):
     content: str
     created_at: datetime
 
+    
+
+def get_today_date():
+    """Get real current date (fix AI wrong date issue)"""
+    return datetime.now().strftime("%A, %d %B %Y")
+
 def get_ai_response(user_message: str, conversation_id: Optional[int] = None, image_text: Optional[str] = None) -> str:
     """Get AI response with conversation history and improved RAG"""
     try:
+        current_date = get_today_date()
         # Step 1: Get recent conversation history
         history = []
         if conversation_id:
@@ -105,9 +114,21 @@ def get_ai_response(user_message: str, conversation_id: Optional[int] = None, im
         # Step 4: Add image text if provided
         if image_text:
             context += f"\n\n📷 Text extracted from uploaded image:\n{image_text}\n"
+            # ✅ Get real date
+
         
         # Step 5: Enhanced system prompt
+
+            # current_date = get_today_date() TODAY'S DATE: {current_date}
+            # ✅ Get real date
+            current_date = get_today_date()
+
+
+
+
         system_prompt = f"""You are Arid Assistant, the official AI helper for PMAS Arid Agriculture University Rawalpindi, Pakistan.
+        TODAY'S DATE: {current_date}
+
 
 {context}
 
@@ -166,7 +187,10 @@ Help students and faculty with information about:
    - If asked about a person and the knowledge base has someone with a similar name, mention them
    - Example: If asked "Do you know Dr. Asad?" and you have "Asad ul Haq" in the knowledge base, that's likely the same person
    - Provide the full name you found and ask for confirmation if needed
-
+8. DATE HANDLING
+IMPORTANT:
+- Always use this current date when answering
+- Never guess or assume dates
 Remember: You represent the university - be professional, helpful, and accurate!"""
         
         # Step 6: Build messages array with history
@@ -366,7 +390,7 @@ async def delete_conversation(conversation_id: int):
     """Delete a conversation and all its messages"""
     try:
         execute_query(
-            "DELETE FROM conversations WHERE id = %s",
+            "DELETE FROM conversations WHERE id = %s", 
             (conversation_id,)
         )
         return {"success": True, "message": "Conversation deleted"}
